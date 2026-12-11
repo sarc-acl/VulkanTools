@@ -23,6 +23,7 @@
 #include <gtest/gtest.h>
 
 #include <QFile>
+#include <QJsonArray>
 
 TEST(test_executable_manager, reset_default_applications_sdk_found) {
     ExecutableManager executable_manager;
@@ -159,4 +160,88 @@ TEST(test_executable_manager, remove_missing_applications) {
     executables.push_back(executable);
 
     EXPECT_EQ(1, executable_manager.RemoveMissingExecutables(executables).size());
+}
+
+TEST(test_executable_manager, load_trailing_separator) {
+    // On macOS, application bundles selected in the file dialog used to be stored with a trailing separator ("Foo.app/")
+    const std::string bundle_path = ::Path(Path::HOME).RelativePath() + "/Foo.app";
+    const std::string bundle_path_separator = bundle_path + "/";
+
+    QJsonObject json_options;
+    json_options.insert("label", "Default Options");
+    json_options.insert("working_folder", ::Path(Path::HOME).RelativePath().c_str());
+    json_options.insert("log_file", "${VULKAN_HOME}/.txt");
+
+    QJsonArray json_options_array;
+    json_options_array.append(json_options);
+
+    QJsonObject json_executable;
+    json_executable.insert("enabled", true);
+    json_executable.insert("active_option", "Default Options");
+    json_executable.insert("options", json_options_array);
+
+    QJsonObject json_list;
+    json_list.insert(bundle_path_separator.c_str(), json_executable);
+
+    QJsonObject json_executables;
+    json_executables.insert("active_executable", bundle_path_separator.c_str());
+    json_executables.insert("last_path_executable", bundle_path_separator.c_str());
+    json_executables.insert("list", json_list);
+
+    QJsonObject json_root;
+    json_root.insert("executables", json_executables);
+
+    ExecutableManager executable_manager;
+    EXPECT_TRUE(executable_manager.Load(json_root, CONFIGURATOR_MODE_DRY));
+
+    ASSERT_EQ(1, executable_manager.Size());
+    ASSERT_NE(nullptr, executable_manager.GetActiveExecutable());
+    EXPECT_EQ(0, executable_manager.GetActiveExecutableIndex());
+
+    const Executable* executable = executable_manager.GetActiveExecutable();
+    EXPECT_STREQ(Path(bundle_path).AbsolutePath().c_str(), executable->path.AbsolutePath().c_str());
+    EXPECT_STREQ("Foo", executable->path.Basename().c_str());
+    EXPECT_STREQ(Path(bundle_path).AbsolutePath().c_str(), executable_manager.last_path_executable.AbsolutePath().c_str());
+    EXPECT_STREQ(Path("${VULKAN_HOME}/Foo.txt").AbsolutePath().c_str(),
+                 executable->GetActiveOptions()->log_file.AbsolutePath().c_str());
+}
+
+TEST(test_executable_manager, load_missing_default_executable) {
+    // A default executable that was not found when created is stored as a bare executable name
+    const DefaultPath& default_path = ::GetDefaultExecutablePath(::GetExecutable(EXECUTABLE_VKCAPSVIEWER));
+    if (!default_path.executable_path.Exists()) {
+        GTEST_SKIP() << "vulkanCapsViewer is not installed";
+    }
+
+    QJsonObject json_options;
+    json_options.insert("label", "Open GUI");
+    json_options.insert("working_folder", "${VULKAN_HOME}");
+    json_options.insert("log_file", "${VULKAN_HOME}/vulkanCapsViewer.txt");
+
+    QJsonArray json_options_array;
+    json_options_array.append(json_options);
+
+    QJsonObject json_executable;
+    json_executable.insert("enabled", true);
+    json_executable.insert("active_option", "Open GUI");
+    json_executable.insert("options", json_options_array);
+
+    QJsonObject json_list;
+    json_list.insert("vulkanCapsViewer", json_executable);
+
+    QJsonObject json_executables;
+    json_executables.insert("active_executable", "vulkanCapsViewer");
+    json_executables.insert("list", json_list);
+
+    QJsonObject json_root;
+    json_root.insert("executables", json_executables);
+
+    ExecutableManager executable_manager;
+    EXPECT_TRUE(executable_manager.Load(json_root, CONFIGURATOR_MODE_DRY));
+
+    ASSERT_EQ(1, executable_manager.Size());
+    ASSERT_NE(nullptr, executable_manager.GetActiveExecutable());
+    EXPECT_TRUE(executable_manager.GetActiveExecutable()->path.Exists());
+    EXPECT_STREQ(default_path.executable_path.AbsolutePath().c_str(),
+                 executable_manager.GetActiveExecutable()->path.AbsolutePath().c_str());
 }

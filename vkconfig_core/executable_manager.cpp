@@ -106,7 +106,7 @@ const char* GetExecutable(ExecutableId id) {
                 "vulkanCapsViewer.exe",  // PLATFORM_WINDOWS_X86
                 "vulkanCapsViewer.exe",  // PLATFORM_WINDOWS_ARM
                 "vulkanCapsViewer",      // PLATFORM_LINUX
-                "vulkanCapsViewer",      // PLATFORM_MACOS
+                "vulkanCapsViewer.app",  // PLATFORM_MACOS
                 "N/A",                   // PLATFORM_ANDROID
                 "N/A"                    // PLATFORM_IOS
             };
@@ -145,6 +145,21 @@ static const DefaultExecutable defaults_executables[] = {
      true,
      {{"Open GUI", "${VULKAN_HOME}", ""}, {"Export GPU Info", "${VULKAN_HOME}", "--deviceindex=0 \"-s vulkanCapsViewer.json\""}}}};
 
+static Path FindDefaultExecutablePath(const Path& executable_path) {
+    for (std::size_t i = 0, n = std::size(::defaults_executables); i < n; ++i) {
+        if (::defaults_executables[i].name != executable_path.Basename()) {
+            continue;
+        }
+
+        const DefaultPath& default_path = ::GetDefaultExecutablePath(::defaults_executables[i].key);
+        if (default_path.executable_path.Exists()) {
+            return default_path.executable_path;
+        }
+    }
+
+    return Path();
+}
+
 std::string ExecutableManager::Log() const {
     std::string log;
     return log;
@@ -165,7 +180,8 @@ bool ExecutableManager::Load(const QJsonObject& json_root_object, ConfiguratorMo
     }
 
     if (json_executables_object.value("last_path_executable") != QJsonValue::Undefined) {
-        this->last_path_executable = json_executables_object.value("last_path_executable").toString().toStdString();
+        this->last_path_executable =
+            ::TrimEndSeparator(json_executables_object.value("last_path_executable").toString().toStdString());
     }
 
     if (json_executables_object.value("clear_on_launch") != QJsonValue::Undefined) {
@@ -181,7 +197,7 @@ bool ExecutableManager::Load(const QJsonObject& json_root_object, ConfiguratorMo
         Executable executable;
 
         const QJsonObject& json_application_object = json_list_object.value(json_list_keys[i]).toObject();
-        executable.path = json_list_keys[i].toStdString();
+        executable.path = ::TrimEndSeparator(json_list_keys[i].toStdString());
         executable.enabled = json_application_object.value("enabled").toBool();
         if (json_application_object.value("removable") != QJsonValue::Undefined) {
             executable.removable = json_application_object.value("removable").toBool();
@@ -206,12 +222,27 @@ bool ExecutableManager::Load(const QJsonObject& json_root_object, ConfiguratorMo
             }
 
             executable_options.log_file = json_options_array[j].toObject().value("log_file").toString().toStdString();
+            // Repair the log file name generated from an application bundle path with a trailing separator ("${VULKAN_HOME}/.txt")
+            if (!executable_options.log_file.Empty() && executable_options.log_file.Basename().empty()) {
+                executable_options.log_file = std::string("${VULKAN_HOME}/") + executable.path.Basename() + ".txt";
+            }
 
             executable.AddOptions(executable_options);
         }
         // Must be call after adding all options because `SetActiveOptions` check whether the label in `active_option` exist in the
         // options list
         executable.SetActiveOptions(json_application_object.value("active_option").toString().toStdString());
+
+        // Repair a default executable that was not found when it was created and stored as a bare executable name
+        if (!executable.path.Exists() && executable.path.RelativePath().find_first_of("/\\") == std::string::npos) {
+            const Path repaired_path = ::FindDefaultExecutablePath(executable.path);
+            if (!repaired_path.Empty()) {
+                if (this->active_executable == executable.path) {
+                    this->active_executable = repaired_path;
+                }
+                executable.path = repaired_path;
+            }
+        }
 
         this->data.push_back(executable);
     }

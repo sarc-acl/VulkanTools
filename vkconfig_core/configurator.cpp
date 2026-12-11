@@ -75,8 +75,6 @@ Configurator& Configurator::Get() {
 void Configurator::Release() { ::configurator.reset(); }
 
 Configurator::Configurator() : mode(init_mode) {
-    this->layers.validate_manifests = true;
-
 #ifdef SDK_VERSION
     const Version sdk_version(SDK_VERSION);
     if (sdk_version != Version::NONE) {
@@ -549,7 +547,7 @@ bool Configurator::Surrender(OverrideArea override_area) {
              this->GetAllEnabledExecutableBehavior() == EXECUTABLE_ALL_ENABLED_WORKING_DIR)) {
             const std::vector<Executable>& executables = this->executables.GetExecutables();
             for (std::size_t i = 0, n = executables.size(); i < n; ++i) {
-                Path path(executables[i].GetActiveOptions()->working_folder.RelativePath() + "/vk_layer_settings.txt");
+                const Path& path = executables[i].GetLocalLayersSettingsPath();
                 if (path.Exists()) {
                     bool local_removed = path.Remove();
 
@@ -1238,7 +1236,9 @@ bool Configurator::Load() {
         // TAB_APPLICATIONS
         if (json_interface_object.value(GetToken(TAB_APPLICATIONS)) != QJsonValue::Undefined) {
             const QJsonObject& json_object = json_interface_object.value(GetToken(TAB_APPLICATIONS)).toObject();
-            (void)json_object;
+            if (json_object.value("stdout_display") != QJsonValue::Undefined) {
+                this->stdout_display = ::GetStdoutDiaplay(json_object.value("stdout_display").toString().toStdString().c_str());
+            }
         }
 
         // TAB_DIAGNOSTICS
@@ -1420,8 +1420,8 @@ bool Configurator::Save() const {
         }
 
         QJsonArray json_hide_validation_messages;
-        for (auto it = this->layers.hide_validation_message_paths.begin();
-             it != this->layers.hide_validation_message_paths.end(); ++it) {
+        for (auto it = this->layers.hide_validation_message_paths.begin(); it != this->layers.hide_validation_message_paths.end();
+             ++it) {
             json_hide_validation_messages.append(it->AbsolutePath().c_str());
         }
 

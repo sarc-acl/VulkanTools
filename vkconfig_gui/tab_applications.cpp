@@ -141,14 +141,16 @@ TabApplications::TabApplications(MainWindow& window, std::shared_ptr<Ui::MainWin
     int active_index = configurator.executables.GetActiveExecutableIndex();
 
     int vulkan_info = configurator.executables.GetVulkanInfoIndex();
-    configurator.executables.SetActiveExecutable(vulkan_info);
+    if (vulkan_info >= 0 && ::CheckVulkanInfoFound(configurator.executables.GetExecutable(vulkan_info)->path)) {
+        configurator.executables.SetActiveExecutable(vulkan_info);
 
-    this->on_launch_button_pressed();
+        this->on_launch_button_pressed();
 
-    configurator.executables.SetActiveExecutable(active_index);
+        configurator.executables.SetActiveExecutable(active_index);
 
-    this->on_launch_button_pressed();
-    this->on_launch_clear_log_pressed();
+        this->on_launch_button_pressed();
+        this->on_launch_clear_log_pressed();
+    }
 }
 
 TabApplications::~TabApplications() { this->ResetLaunchApplication(); }
@@ -174,6 +176,9 @@ void TabApplications::UpdateUI(UpdateUIMode mode) {
     }
 
     ui->launch_clear_at_launch->setChecked(configurator.executables.launcher_clear_on_launch);
+    ui->launch_stdout_display->blockSignals(true);
+    ui->launch_stdout_display->setCurrentIndex(configurator.stdout_display);
+    ui->launch_stdout_display->blockSignals(false);
 
     this->on_launch_executable_list_activated(configurator.executables.GetActiveExecutableIndex());
 
@@ -216,8 +221,11 @@ void TabApplications::on_launch_executable_search_pressed() {
         return;
     }
 
-    configurator.executables.RenameActiveExecutable(selected_path.toStdString());
-    configurator.executables.GetActiveExecutable()->path = selected_path.toStdString();
+    // On macOS, selecting an application bundle returns a path with a trailing separator ("Foo.app/")
+    const Path executable_path(::TrimEndSeparator(selected_path.toStdString()));
+
+    configurator.executables.RenameActiveExecutable(executable_path);
+    configurator.executables.GetActiveExecutable()->path = executable_path;
 
     configurator.Override(OVERRIDE_AREA_ALL);
 
@@ -228,9 +236,10 @@ void TabApplications::on_launch_executable_append_pressed() {
     Configurator& configurator = Configurator::Get();
 
     const Path& path = configurator.executables.last_path_executable;
-    const Path& selected_path =
+    // On macOS, selecting an application bundle returns a path with a trailing separator ("Foo.app/")
+    const Path selected_path(::TrimEndSeparator(
         QFileDialog::getOpenFileName(&this->window, "Executable Path", path.AbsolutePath().c_str(), ::GetExecutableFilter())
-            .toStdString();
+            .toStdString()));
 
     if (selected_path.Empty()) {
         return;
@@ -518,6 +527,15 @@ void TabApplications::on_launch_button_pressed() {
 
     Configurator& configurator = Configurator::Get();
 
+    const Executable* active_executable = configurator.executables.GetActiveExecutable();
+
+    assert(!active_executable->path.Empty());
+    if (!active_executable->path.Exists()) {
+        ::PathInvalid(active_executable->path,
+                      format("The '%s' application can't be launched.", active_executable->path.AbsolutePath().c_str()).c_str());
+        return;
+    }
+
     if (configurator.stdout_display == STDOUT_DISPLAY_ON_EXIT) {
         this->ui->launch_log_text->document()->setMaximumBlockCount(32768);
     } else {
@@ -529,14 +547,7 @@ void TabApplications::on_launch_button_pressed() {
     // We are logging, let's add that we've launched a new application
     std::string launch_log = "Launching Vulkan Application:\n";
 
-    const Executable* active_executable = configurator.executables.GetActiveExecutable();
-
-    assert(!active_executable->path.Empty());
     launch_log += format("- Executable: %s\n", active_executable->path.AbsolutePath().c_str());
-    if (false && !active_executable->path.Exists()) {
-        ::PathInvalid(active_executable->path,
-                      format("The '%s' application will fail to launch.", active_executable->path.AbsolutePath().c_str()).c_str());
-    }
 
     const ExecutableOptions* options = active_executable->GetActiveOptions();
 
@@ -918,7 +929,7 @@ void TabApplications::on_context_menu(const QPoint& pos) {
         QTextCursor cursor = this->ui->launch_log_text->textCursor();
         if (cursor.hasSelection()) {
             QString text = cursor.selectedText();
-            this->ui->launch_log_text->setPlainText(text);
+            this->ui->launch_search_edit->setText(text);
             this->on_search_textEdited(text);
         }
         this->on_focus_search();

@@ -17,7 +17,15 @@
 cmake_minimum_required(VERSION 3.22.1)
 
 # The VERSION field is generated with the "--generated-version" flag in the generate_source.py script
-project(VULKAN_TOOLS VERSION 1.4.363 LANGUAGES CXX)
+project(VULKAN_TOOLS VERSION 1.4.370 LANGUAGES CXX)
+
+if (WIN32)
+    option(STATIC_LINK_MSVC_RUNTIME_LIBRARY "Forces linking to the static MSVC CRT library")
+    if (STATIC_LINK_MSVC_RUNTIME_LIBRARY)
+        set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+        message(STATUS "INFO: linking against static MSVC CRT")
+    endif()
+endif()
 
 add_subdirectory(scripts)
 
@@ -26,16 +34,16 @@ find_package(VulkanLoader CONFIG)
 find_package(VulkanUtilityLibraries REQUIRED CONFIG)
 find_package(valijson REQUIRED CONFIG)
 
+find_package(Qt6 COMPONENTS Core Gui Widgets Network QUIET)
+if(Qt6_FOUND)
+  get_target_property(QT_TARGET_TYPE Qt6::Core TYPE)
+endif()
+
 # Workaround AppleClang using the wrong headers when there are headers in /usr/local/include
 if (CMAKE_CXX_COMPILER_ID STREQUAL AppleClang AND TARGET Vulkan::Headers AND TARGET Vulkan::UtilityHeaders AND CMAKE_VERSION VERSION_GREATER_EQUAL 3.25)
     set_target_properties(Vulkan::Headers PROPERTIES SYSTEM OFF)
     set_target_properties(Vulkan::UtilityHeaders PROPERTIES SYSTEM OFF)
     set_target_properties(Vulkan::LayerSettings PROPERTIES SYSTEM OFF)
-endif()
-
-find_package(Qt6 COMPONENTS Core Gui Widgets Network QUIET)
-if(Qt6_FOUND)
-  get_target_property(QT_TARGET_TYPE Qt6::Core TYPE)
 endif()
 
 set(CMAKE_CXX_STANDARD 17)
@@ -52,6 +60,18 @@ set_property(GLOBAL PROPERTY USE_FOLDERS ON) # Remove when CMake min is 3.26
 option(BUILD_WERROR "Treat compiler warnings as errors")
 if (BUILD_WERROR)
     add_compile_options("$<IF:$<CXX_COMPILER_ID:MSVC>,/WX,-Werror>")
+    # MSVC only: turns link.exe warnings (e.g. LNK4098, mismatched Debug/Release runtimes) into
+    # build failures too. There's no cross-platform link.exe/ld equivalent to add here.
+    # TODO: replace with CMAKE_LINK_WARNING_AS_ERROR once the minimum CMake version is >= 4.0.
+    #
+    # LNK4099 (PDB for a prebuilt dependency .lib not found) is ignored: it's a pre-existing,
+    # benign issue independent of this fix - our dependencies' static libraries don't carry
+    # their compiler-generated PDBs (CMake's COMPILE_PDB_NAME isn't installable for STATIC_LIBRARY
+    # targets via $<TARGET_PDB_FILE:...>), so the linker always falls back to no debug info for
+    # those objects. It was already happening before /WX was added to the linker; /WX would just
+    # newly turn it into a hard failure. Fixing it for real means installing each dependency's own
+    # PDB, which requires patching that dependency's CMakeLists.txt, not something to do here.
+    add_link_options("$<$<CXX_COMPILER_ID:MSVC>:/WX;/IGNORE:4099>")
 endif()
 
 option(BUILD_TESTS "Build tests")
@@ -59,7 +79,17 @@ option(RUN_ON_CI "Build only tests that can run on C.I." ON)
 
 if(BUILD_TESTS)
     if (WIN32 AND (QT_TARGET_TYPE STREQUAL STATIC_LIBRARY))
-        message("WARNING: Static Qt detected! Please ensure googletest is built with update_deps.sh options: '--gtest-shared-libs=OFF' and '--gtest-force-shared-crt=OFF'")
+        if (UPDATE_DEPS AND (NOT STATIC_LINK_MSVC_RUNTIME_LIBRARY))
+            message(FATAL_ERROR "Static Qt detected! When UPDATE_DEPS is on, using a static Qt without setting
+                STATIC_LINK_MSVC_RUNTIME_LIBRARY is not supported due to dependencies not using a static CRT.
+                Either set BUILD_TESTS to OFF or set STATIC_LINK_MSVC_RUNTIME_LIBRARY to ON.
+                This ensures vkconfig, tests, and their dependencies all uniformly link to the static CRT.")
+        elseif(NOT UPDATE_DEPS)
+            message(WARNING "Static Qt detected! Dependencies must use the static runtime too. "
+            "Please re-run update_deps.py with:  '--gtest-shared-libs=OFF', "
+            "'--gtest-force-shared-crt=OFF' and "
+            "'--cmake_var 'CMAKE_MSVC_RUNTIME_LIBRARY=MultiThreaded$<$<CONFIG:Debug>:Debug>''")
+        endif()
     endif()
     enable_testing()
     find_package(GTest REQUIRED CONFIG)
@@ -130,16 +160,18 @@ if(BUILD_LAYERMGR)
         if (WIN32)
             # Minimize what Windows.h leaks
             add_compile_definitions(NOMINMAX WIN32_LEAN_AND_MEAN)
+
+            # If the Qt we are linking against was built as a static library then we need to ensure everything uses the static CRT.
+            if (QT_TARGET_TYPE STREQUAL STATIC_LIBRARY AND NOT STATIC_LINK_MSVC_RUNTIME_LIBRARY)
+                set(CMAKE_MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
+                message(STATUS "INFO: Using a static Qt, linking vkconfig against static MSVC CRT. ")
+            endif()
         endif()
 
         add_subdirectory(vkconfig_core)
         add_subdirectory(vkconfig_cmd)
         add_subdirectory(vkconfig_gui)
 
-        if(WIN32 AND (QT_TARGET_TYPE STREQUAL STATIC_LIBRARY))
-            set_property(TARGET vkconfig-gui vkconfig-cmd vkconfig-core PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
-            message(STATUS "INFO: vkconfig will link against static runtime")
-        endif()
 
     endif()
 endif()

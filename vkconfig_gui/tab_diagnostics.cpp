@@ -30,7 +30,9 @@
 #include <QShortcut>
 #include <QScrollBar>
 
-TabDiagnostics::TabDiagnostics(MainWindow &window, std::shared_ptr<Ui::MainWindow> ui)
+static const int VULKANINFO_TIMEOUT_MS = 5000;
+
+TabDiagnostics::TabDiagnostics(MainWindow& window, std::shared_ptr<Ui::MainWindow> ui)
     : Tab(TAB_DIAGNOSTIC, window, ui), timer_search(new QTimer(this)) {
     this->connect(this->ui->diagnostic_mode, SIGNAL(currentIndexChanged(int)), this, SLOT(on_mode_changed(int)));
     this->connect(this->ui->diagnostic_mode_options, SIGNAL(currentIndexChanged(int)), this, SLOT(on_mode_options_changed(int)));
@@ -43,7 +45,7 @@ TabDiagnostics::TabDiagnostics(MainWindow &window, std::shared_ptr<Ui::MainWindo
     this->connect(this->ui->diagnostic_search_next, SIGNAL(clicked()), this, SLOT(on_search_next_pressed()));
     this->connect(this->ui->diagnostic_search_prev, SIGNAL(clicked()), this, SLOT(on_search_prev_pressed()));
     this->connect(this->ui->diagnostic_status_text, SIGNAL(customContextMenuRequested(QPoint)), this,
-                  SLOT(on_context_menu(const QPoint &)));
+                  SLOT(on_context_menu(const QPoint&)));
     this->connect(this->ui->diagnostic_search_case, SIGNAL(toggled(bool)), this, SLOT(on_search_case_toggled(bool)));
     this->connect(this->ui->diagnostic_search_whole, SIGNAL(toggled(bool)), this, SLOT(on_search_whole_toggled(bool)));
     this->connect(this->ui->diagnostic_search_regex, SIGNAL(toggled(bool)), this, SLOT(on_search_regex_toggled(bool)));
@@ -64,14 +66,14 @@ TabDiagnostics::TabDiagnostics(MainWindow &window, std::shared_ptr<Ui::MainWindo
 
     this->connect(this->timer_search, &QTimer::timeout, this, &TabDiagnostics::on_timer_search);
 
-    QShortcut *shortcut_override = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Space), this->ui->diagnostic_group_box_loader_log);
+    QShortcut* shortcut_override = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_Space), this->ui->diagnostic_group_box_loader_log);
     this->connect(shortcut_override, SIGNAL(activated()), this, SLOT(on_diagnostic_loader_messages_toggled()));
 
-    QShortcut *shortcut_search = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_F), this->ui->diagnostic_status_text);
+    QShortcut* shortcut_search = new QShortcut(QKeySequence(Qt::CTRL | Qt::Key_F), this->ui->diagnostic_status_text);
     this->connect(shortcut_search, SIGNAL(activated()), this, SLOT(on_focus_search()));
-    QShortcut *shortcut_next = new QShortcut(QKeySequence(Qt::Key_F3), this->ui->diagnostic_status_text);
+    QShortcut* shortcut_next = new QShortcut(QKeySequence(Qt::Key_F3), this->ui->diagnostic_status_text);
     this->connect(shortcut_next, SIGNAL(activated()), this, SLOT(on_search_next_pressed()));
-    QShortcut *shortcut_prev = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3), this->ui->diagnostic_status_text);
+    QShortcut* shortcut_prev = new QShortcut(QKeySequence(Qt::SHIFT | Qt::Key_F3), this->ui->diagnostic_status_text);
     this->connect(shortcut_prev, SIGNAL(activated()), this, SLOT(on_search_prev_pressed()));
     /*
         QShortcut *shortcut_case = new QShortcut(QKeySequence(Qt::ALT | Qt::Key_C), this->ui->diagnostic_search_case);
@@ -101,6 +103,29 @@ TabDiagnostics::TabDiagnostics(MainWindow &window, std::shared_ptr<Ui::MainWindo
 
 TabDiagnostics::~TabDiagnostics() {}
 
+void TabDiagnostics::ShowVulkanInfoFailures() {
+    if (this->vulkaninfo_failures.empty()) {
+        return;
+    }
+
+    std::string details;
+    for (std::size_t i = 0, n = this->vulkaninfo_failures.size(); i < n; ++i) {
+        details += format("- %s\n", this->vulkaninfo_failures[i].c_str());
+    }
+    this->vulkaninfo_failures.clear();
+
+    QMessageBox alert;
+    alert.setWindowTitle("vulkaninfo did not complete");
+    alert.setText("vulkaninfo was stopped before it could generate the diagnostic output.");
+    alert.setInformativeText(
+        format("The following diagnostics are missing:\n%s\nA Vulkan driver may be hanging or slow to initialize.", details.c_str())
+            .c_str());
+    alert.setStandardButtons(QMessageBox::Ok);
+    alert.setDefaultButton(QMessageBox::Ok);
+    alert.setIcon(QMessageBox::Warning);
+    alert.exec();
+}
+
 std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_t mode_index) {
     this->log_path.Clear();
 
@@ -111,7 +136,7 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
         working_directory.Create();
     }
 
-    Configurator &configurator = Configurator::Get();
+    Configurator& configurator = Configurator::Get();
 
     switch (selected_mode) {
         default: {
@@ -127,6 +152,11 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
             const DefaultExecutable defaults_executable{::GetExecutable(EXECUTABLE_VKINFO), "vulkaninfo"};
             const Executable executable(defaults_executable);
 
+            if (!::CheckVulkanInfoFound(executable.path)) {
+                log_status = format("'%s' not found.", executable.path.AbsolutePath().c_str());
+                break;
+            }
+
             if (this->process == nullptr) {
                 this->process.reset(new QProcess(this));
                 this->connect(this->process.get(), SIGNAL(readyReadStandardOutput()), this, SLOT(standardOutputAvailable()));
@@ -141,44 +171,52 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
 
             ExecutableScope saved_scope = configurator.GetExecutableScope();
 
+            // Always start from an empty status, otherwise a previous mode's output may leak into this one
+            this->status.clear();
+
             QStringList args;
 
             std::string filename;
 
-            if (selected_mode == DIAGNOSTIC_VULKAN_LOADER_LOG) {
-                this->status.clear();
+            switch (selected_mode) {
+                default: {
+                    assert(0);
+                } break;
+                case DIAGNOSTIC_VULKAN_LOADER_LOG: {
+                    // No log_path: the loader log is collected from stdout / stderr
+                    args += "--summary";
+                    args += "-o";
+                    args += "vulkaninfo_tmp.txt";
+                } break;
+                case DIAGNOSTIC_VULKAN_INFO_SUMMARY: {
+                    filename = "vulkaninfo_summary.txt";
 
-                args += "--summary";
-                args += "-o";
-                args += "vulkaninfo_tmp.txt";
-            }
-            if (selected_mode == DIAGNOSTIC_VULKAN_INFO_SUMMARY) {
-                this->status.clear();
+                    args += "--summary";
+                    args += "-o";
+                    args += filename.c_str();
+                } break;
+                case DIAGNOSTIC_VULKAN_INFO_TEXT: {
+                    filename = "vulkaninfo.txt";
 
-                filename = "vulkaninfo_summary.txt";
+                    args += "--text";
+                    args += "-o";
+                    args += filename.c_str();
+                } break;
+                case DIAGNOSTIC_VULKAN_PROFILE: {
+                    assert(mode_index < configurator.vulkan_system_info.physicalDevices.size());
+                    filename = format("%s.json", configurator.vulkan_system_info.physicalDevices[mode_index].deviceName.c_str());
 
-                args += "--summary";
-                args += "-o";
-                args += filename.c_str();
-            }
-
-            if (selected_mode == DIAGNOSTIC_VULKAN_INFO_TEXT) {
-                filename = "vulkaninfo.txt";
-
-                args += "--text";
-                args += "-o";
-                args += filename.c_str();
-            }
-            if (selected_mode == DIAGNOSTIC_VULKAN_PROFILE) {
-                filename = format("%s.json", configurator.vulkan_system_info.physicalDevices[mode_index].deviceName.c_str());
-
-                args += format("--json=%d", mode_index).c_str();
-                args += "-o";
-                args += filename.c_str();
+                    args += format("--json=%d", static_cast<int>(mode_index)).c_str();
+                    args += "-o";
+                    args += filename.c_str();
+                } break;
             }
 
             if (!filename.empty()) {
                 this->log_path = working_directory.AbsolutePath() + "/" + filename;
+
+                // Remove the output of a previous run so a failed run can't be mistaken for a successful one
+                QFile::remove(this->log_path.AbsolutePath().c_str());
             }
 
             // configurator.SetExecutableScope(selected_mode == DIAGNOSTIC_VULKAN_PROFILE ? EXECUTABLE_NONE : EXECUTABLE_ANY);
@@ -190,7 +228,24 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
             this->process->start(QIODevice::ReadOnly | QIODevice::Unbuffered);
             this->process->closeWriteChannel();
 
-            while (this->process->waitForFinished(1000)) {
+            // waitForFinished returns false on timeout, on error or if the process failed to start
+            if (!this->process->waitForFinished(VULKANINFO_TIMEOUT_MS)) {
+                std::string reason;
+                if (this->process->state() != QProcess::NotRunning) {
+                    reason = format("timed out after %g seconds", VULKANINFO_TIMEOUT_MS / 1000.0);
+                    this->process->kill();
+                    this->process->waitForFinished();
+                } else {
+                    reason = this->process->errorString().toStdString();
+                }
+
+                std::string target = ::GetToken(selected_mode);
+                if (selected_mode == DIAGNOSTIC_VULKAN_PROFILE) {
+                    target += format(" (%s)", configurator.vulkan_system_info.physicalDevices[mode_index].deviceName.c_str());
+                }
+
+                this->status = format("vulkaninfo did not complete: %s", reason.c_str());
+                this->vulkaninfo_failures.push_back(format("%s: %s", target.c_str(), reason.c_str()));
             }
 
             configurator.SetExecutableScope(saved_scope);
@@ -199,11 +254,11 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
             log_status = this->status;
         } break;
         case DIAGNOSTIC_VULKAN_LAYERS_CONFIGURATION: {
-            const Configuration *configuration = nullptr;
+            const Configuration* configuration = nullptr;
 
-            Configurator &configurator = Configurator::Get();
+            Configurator& configurator = Configurator::Get();
             if (configurator.GetExecutableScope() == EXECUTABLE_PER) {
-                const std::vector<Executable> &executables = configurator.executables.GetExecutables();
+                const std::vector<Executable>& executables = configurator.executables.GetExecutables();
                 if (!executables.empty()) {
                     configuration = configurator.configurations.FindConfiguration(executables[mode_index].configuration);
                 }
@@ -212,7 +267,7 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
             }
 
             if (configuration != nullptr) {
-                const Path &path = working_directory.AbsolutePath() + "/loader_configuration.json";
+                const Path& path = working_directory.AbsolutePath() + "/loader_configuration.json";
                 configuration->Save(path.AbsolutePath(), true);
 
                 QFile file(path.AbsolutePath().c_str());
@@ -227,7 +282,7 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
         case DIAGNOSTIC_VULKAN_LAYERS_SETTINGS: {
             Path path = AbsolutePath(Path::LAYERS_SETTINGS);
             if (configurator.GetExecutableScope() == EXECUTABLE_PER) {
-                const std::vector<Executable> &executables = configurator.executables.GetExecutables();
+                const std::vector<Executable>& executables = configurator.executables.GetExecutables();
                 path = executables[mode_index].GetLocalLayersSettingsPath();
             }
 
@@ -241,7 +296,7 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
             file.close();
         } break;
         case DIAGNOSTIC_VULKAN_LOADER_SETTINGS: {
-            const Path &path = AbsolutePath(Path::LOADER_SETTINGS);
+            const Path& path = AbsolutePath(Path::LOADER_SETTINGS);
 
             QFile file(path.AbsolutePath().c_str());
             const bool result = file.open(QIODevice::ReadOnly | QIODevice::Text);
@@ -258,9 +313,11 @@ std::string TabDiagnostics::BuildStatus(DiagnosticMode selected_mode, std::size_
 }
 
 void TabDiagnostics::UpdateStatus() {
+    this->vulkaninfo_failures.clear();
     this->status = this->BuildStatus(this->mode, this->ui->diagnostic_mode_options->currentIndex());
 
     this->ui->diagnostic_status_text->setPlainText(this->status.c_str());
+    this->ShowVulkanInfoFailures();
 
     this->ui->diagnostic_search_clear->setEnabled(!this->ui->diagnostic_search_edit->text().isEmpty());
     this->ui->diagnostic_search_edit->setFocus();
@@ -272,7 +329,7 @@ void TabDiagnostics::UpdateStatus() {
 void TabDiagnostics::UpdateUI(UpdateUIMode mode) {
     (void)mode;
 
-    const Configurator &configurator = Configurator::Get();
+    const Configurator& configurator = Configurator::Get();
 
     this->on_mode_changed(this->mode);
 
@@ -321,7 +378,7 @@ void TabDiagnostics::UpdateUI(UpdateUIMode mode) {
 
 void TabDiagnostics::CleanUI() {}
 
-bool TabDiagnostics::EventFilter(QObject *target, QEvent *event) {
+bool TabDiagnostics::EventFilter(QObject* target, QEvent* event) {
     (void)target;
     /*
     if (event->type() == QEvent::KeyPress) {
@@ -345,7 +402,7 @@ void TabDiagnostics::on_diagnostic_loader_messages_toggled() {
 }
 
 void TabDiagnostics::on_diagnostic_loader_messages_toggled(bool checked) {
-    Configurator &configurator = Configurator::Get();
+    Configurator& configurator = Configurator::Get();
     configurator.loader_log_enabled = checked;
     configurator.Override(OVERRIDE_AREA_LOADER_SETTINGS_BIT);
 
@@ -355,7 +412,7 @@ void TabDiagnostics::on_diagnostic_loader_messages_toggled(bool checked) {
 void TabDiagnostics::OnCheckedLoaderMessageTypes(bool checked) {
     (void)checked;
 
-    Configurator &configurator = Configurator::Get();
+    Configurator& configurator = Configurator::Get();
     configurator.loader_log_messages_flags = 0;
 
     configurator.loader_log_messages_flags |= this->ui->diagnostic_loader_errors->isChecked() ? GetBit(LOG_ERROR) : 0;
@@ -396,7 +453,7 @@ void TabDiagnostics::on_diagnostic_dir_info_pressed() {
     DefaultExecutable default_executable = {
         GetExecutable(EXECUTABLE_VKCAPSVIEWER), "vulkanCapsViewer", true, {{"Open GUI", "${VULKAN_HOME}", ""}}};
     const Executable executable(default_executable);
-    const ExecutableOptions *options = executable.GetActiveOptions();
+    const ExecutableOptions* options = executable.GetActiveOptions();
 
     std::unique_ptr<QProcess> caps_viewer_process;
     caps_viewer_process.reset(new QProcess(this));
@@ -414,7 +471,7 @@ void TabDiagnostics::on_diagnostic_dir_info_pressed() {
 void TabDiagnostics::on_refresh_log() {
     static bool only_once = true;
 
-    Configurator &configurator = Configurator::Get();
+    Configurator& configurator = Configurator::Get();
 
     if (only_once && !(configurator.Get(HIDE_MESSAGE_WARN_NO_LOADER_LOG_ENABLED))) {
         if (this->mode == DIAGNOSTIC_VULKAN_LOADER_LOG &&
@@ -462,7 +519,7 @@ void TabDiagnostics::on_refresh_log() {
                 this->ui->diagnostic_mode_options->addItem(configurator.vulkan_system_info.physicalDevices[i].deviceName.c_str());
             }
         } else {
-            const std::vector<Executable> &executables = configurator.executables.GetExecutables();
+            const std::vector<Executable>& executables = configurator.executables.GetExecutables();
             for (std::size_t i = 0, n = executables.size(); i < n; ++i) {
                 if (i == 0) {
                     this->ui->diagnostic_mode_options->setToolTip(executables[i].path.AbsolutePath().c_str());
@@ -483,11 +540,15 @@ void TabDiagnostics::on_mode_changed(int index) {
     this->on_refresh_log();
 }
 
-void TabDiagnostics::on_mode_options_changed(int index) { this->status = this->BuildStatus(this->mode, index); }
+void TabDiagnostics::on_mode_options_changed(int index) {
+    this->vulkaninfo_failures.clear();
+    this->status = this->BuildStatus(this->mode, index);
+    this->ShowVulkanInfoFailures();
+}
 
 void TabDiagnostics::on_export_folder() {
-    Configurator &configurator = Configurator::Get();
-    const Configuration *configuration = nullptr;
+    Configurator& configurator = Configurator::Get();
+    const Configuration* configuration = nullptr;
 
     std::string saved_status = this->status;
 
@@ -504,6 +565,9 @@ void TabDiagnostics::on_export_folder() {
 
     configurator.last_path_status = export_dir = selected_dir.toStdString();
     QDesktopServices::openUrl(QUrl::fromLocalFile(export_dir.AbsolutePath().c_str()));
+
+    // Collect vulkaninfo failures across all diagnostics so that only one warning is displayed
+    this->vulkaninfo_failures.clear();
 
     for (int diag_index = 0, diag_count = DIAGNOSTIC_MODE_COUNT; diag_index < diag_count; ++diag_index) {
         DiagnosticMode current_mode = static_cast<DiagnosticMode>(diag_index);
@@ -545,7 +609,7 @@ void TabDiagnostics::on_export_folder() {
                 case DIAGNOSTIC_VULKAN_LAYERS_CONFIGURATION:
                 case DIAGNOSTIC_VULKAN_LAYERS_SETTINGS: {
                     if (configurator.GetExecutableScope() == EXECUTABLE_PER) {
-                        const std::vector<Executable> &executables = configurator.executables.GetExecutables();
+                        const std::vector<Executable>& executables = configurator.executables.GetExecutables();
                         configuration = configurator.configurations.FindConfiguration(executables[options_index].configuration);
                     } else {
                         configuration = configurator.GetActiveConfiguration();
@@ -569,12 +633,14 @@ void TabDiagnostics::on_export_folder() {
     }
 
     this->status = saved_status;
+
+    this->ShowVulkanInfoFailures();
 }
 
 void TabDiagnostics::on_export_file() {
-    Configurator &configurator = Configurator::Get();
+    Configurator& configurator = Configurator::Get();
 
-    const Configuration *configuration = nullptr;
+    const Configuration* configuration = nullptr;
 
     Path export_path = configurator.last_path_status;
 
@@ -597,7 +663,7 @@ void TabDiagnostics::on_export_file() {
         case DIAGNOSTIC_VULKAN_LAYERS_SETTINGS: {
             if (configurator.GetExecutableScope() == EXECUTABLE_PER) {
                 int index = this->ui->diagnostic_mode_options->currentIndex();
-                const std::vector<Executable> &executables = configurator.executables.GetExecutables();
+                const std::vector<Executable>& executables = configurator.executables.GetExecutables();
                 configuration = configurator.configurations.FindConfiguration(executables[index].configuration);
             } else {
                 configuration = configurator.GetActiveConfiguration();
@@ -654,7 +720,7 @@ void TabDiagnostics::on_timer_search() {
     }
 }
 
-void TabDiagnostics::on_search_textEdited(const QString &text) {
+void TabDiagnostics::on_search_textEdited(const QString& text) {
     this->timer_search->start(200);
 
     this->diagnostic_search_text = text.toStdString();
@@ -778,22 +844,22 @@ void TabDiagnostics::on_search_regex_toggled(bool checked) {
     this->highlighter->setRegex(checked);
 }
 
-void TabDiagnostics::on_context_menu(const QPoint &pos) {
-    QMenu *menu = this->ui->diagnostic_status_text->createStandardContextMenu();
+void TabDiagnostics::on_context_menu(const QPoint& pos) {
+    QMenu* menu = this->ui->diagnostic_status_text->createStandardContextMenu();
     menu->addSeparator();
 
-    QAction *action_refresh = new QAction(this->status.empty() ? "Refresh" : "Clear", nullptr);
+    QAction* action_refresh = new QAction(this->status.empty() ? "Refresh" : "Clear", nullptr);
     action_refresh->setEnabled(true);
     menu->addAction(action_refresh);
 
     menu->addSeparator();
 
-    QAction *action_search = new QAction("Search...", nullptr);
+    QAction* action_search = new QAction("Search...", nullptr);
     // action_search->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_F));
     action_search->setEnabled(true);
     menu->addAction(action_search);
 
-    QAction *action = menu->exec(this->ui->diagnostic_status_text->mapToGlobal(pos));
+    QAction* action = menu->exec(this->ui->diagnostic_status_text->mapToGlobal(pos));
 
     if (action == action_refresh) {
         if (this->status.empty()) {

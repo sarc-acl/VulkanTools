@@ -504,11 +504,6 @@ class ApiDumpGenerator(BaseGenerator):
                     }}''')
 
             if command.name == 'vkDestroyDevice':
-                # The key is read out of the VkDevice handle itself, which the driver frees in
-                # vkDestroyDevice, so it has to be taken before calling down. Read afterwards it is a
-                # use after free: the table for the destroyed device is then never erased, and the next
-                # device that gets the same key inherits it, along with function pointers into layers
-                # that have since been unloaded (as vkDestroyInstance below already avoids).
                 self.write('auto dispatch_key = get_dispatch_key(device);')
 
             return_str = f'{command.returnType} result = ' if command.returnType != 'void' else ''
